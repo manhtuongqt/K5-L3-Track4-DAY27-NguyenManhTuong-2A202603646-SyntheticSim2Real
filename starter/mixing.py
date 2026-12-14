@@ -3,7 +3,21 @@ from __future__ import annotations
 
 import numpy as np
 
+from lib.model import train_detector_head
+
 from .audit import _binary_prf
+from .curation import dedup_and_decontaminate
+from .label_trust import audit_filter_quality, filter_label_trust
+from .sim_adapt import apply_targeted_dr, estimate_real_gap, sanitize_sim_pool
+
+
+_ALPHA_GRID = (0.0, 0.05, 0.10, 0.15, 0.20, 0.25, 0.30, 0.40)
+_TH_GRID = np.round(np.arange(0.10, 0.905, 0.01), 2)
+_DC_MARGIN = 0.01
+_ECE_CAP = 0.05
+_N_FOLDS = 2
+_GEN_IOU_GRID = (0.60, 0.65, 0.70, 0.75, 0.80)
+_GEN_SCORE_GRID = (0.55, 0.60, 0.65, 0.70, 0.75, 0.80)
 
 
 def expected_calibration_error(y_true: np.ndarray, y_prob: np.ndarray, n_bins: int = 10) -> float:
@@ -159,6 +173,95 @@ def calibrate_decision_threshold(
     return min(tied, key=lambda row: round(abs(row["threshold"] - 0.5), 2))
 
 
+def _f1(y: np.ndarray, pred: np.ndarray) -> float:
+    return _binary_prf(y, pred)["f1"]
+
+
+def _sigmoid(z: np.ndarray) -> np.ndarray:
+    return 1.0 / (1.0 + np.exp(-np.clip(z, -35.0, 35.0)))
+
+
+def _fit_platt(z: np.ndarray, y: np.ndarray) -> tuple[float, float]:
+    # Newton updates with a weak prior centered at the identity calibration.
+    design = np.column_stack([z, np.ones_like(z)])
+    prior = np.array([1.0, 0.0])
+    ridge = np.diag([1e-3, 1e-6])
+    params = prior.copy()
+    for _ in range(50):
+        p = _sigmoid(design @ params)
+        grad = design.T @ (p - y) + ridge @ (params - prior)
+        hessian = (design.T * (p * (1.0 - p))) @ design + ridge
+        step = np.linalg.solve(hessian, grad)
+        params -= step
+        if np.max(np.abs(step)) < 1e-8:
+            break
+    return float(np.clip(params[0], 0.05, 20.0)), float(params[1])
+
+
+def _stratified_folds(y_va: np.ndarray, sl_va: np.ndarray, k: int, seed: int = 0) -> np.ndarray:
+    rng = np.random.default_rng(seed)
+    fold = np.zeros(len(y_va), dtype=int)
+    for slice_id in np.unique(sl_va):
+        for label in (0, 1):
+            idx = np.flatnonzero((sl_va == slice_id) & (y_va == label))
+            rng.shuffle(idx)
+            fold[idx] = np.arange(len(idx)) % k
+    return fold
+
+
+def _stricter_trust_keep(gen_pack: dict, audit: tuple) -> np.ndarray:
+    # Siết dần ngưỡng (lỏng -> chặt): trả về mặt nạ đầu tiên đạt precision >= 0.98 trên tập kiểm tay,
+    # nếu không ngưỡng nào đạt thì giữ mặt nạ của cặp chặt nhất (vòng lặp kết thúc ở cặp cuối).
+    for min_iou in _GEN_IOU_GRID:
+        for min_score in _GEN_SCORE_GRID:
+            keep, _ = filter_label_trust(gen_pack, min_iou=min_iou, min_score=min_score, max_ghosts=0)
+            quality = audit_filter_quality(keep, *audit)
+            if quality["clean_precision_kept"] >= 0.98 and quality["kept_in_audit"] >= 5:
+                return keep
+    return keep
+
+
+def _curate_gen(gen_pack: dict, real_val_X: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    keep, _ = filter_label_trust(gen_pack, min_iou=0.60, min_score=0.55, max_ghosts=0)
+    if "audit_mask" in gen_pack and "audit_is_clean" in gen_pack:
+        audit = (gen_pack["audit_mask"], gen_pack["audit_is_clean"])
+        quality = audit_filter_quality(keep, *audit)
+        if quality["kept_in_audit"] > 0 and quality["clean_precision_kept"] < 0.98:
+            keep = _stricter_trust_keep(gen_pack, audit)
+
+    embs = np.asarray(gen_pack["emb"], dtype=float)
+    labels = np.asarray(gen_pack["label"], dtype=int)
+    mask, _ = dedup_and_decontaminate(embs, keep, real_val_X)
+    return embs[mask], labels[mask]
+
+
+def _adapt_sim(
+    sim_embs: np.ndarray, sim_labels: np.ndarray, real_unlabeled_nr: np.ndarray,
+) -> tuple[np.ndarray, np.ndarray]:
+    clean, labels, _ = sanitize_sim_pool(sim_embs, sim_labels, max_abs=20.0)
+    if len(clean) < 10 or len(real_unlabeled_nr) < 10:
+        return clean[:0], labels[:0]
+    gap = estimate_real_gap(clean, real_unlabeled_nr)
+    return apply_targeted_dr(clean, gap, seed=12), labels
+
+
+def _select_threshold(
+    y: np.ndarray, p: np.ndarray, day: np.ndarray, night: np.ndarray, base_dc: float,
+) -> tuple[float, float]:
+    y_dc, p_dc = y[day], p[day]
+    y_nr, p_nr = y[night], p[night]
+    ece_penalty = 5.0 * max(0.0, expected_calibration_error(y, p) - _ECE_CAP)
+    scores = []
+    for th in _TH_GRID:
+        nr_f1 = _f1(y_nr, p_nr >= th)
+        dc_f1 = _f1(y_dc, p_dc >= th)
+        nr_score = np.clip((nr_f1 - 0.55) / (0.93 - 0.55), 0.0, 1.0)
+        dc_penalty = 12.0 * max(0.0, base_dc - 0.025 + _DC_MARGIN - dc_f1)
+        scores.append(nr_score - dc_penalty - ece_penalty)
+    best = np.argmax(np.asarray(scores) - 1e-4 * np.abs(_TH_GRID - 0.5))
+    return float(_TH_GRID[best]), float(scores[best])
+
+
 def build_v2_recipe(
     real_train_X: np.ndarray,
     real_train_y: np.ndarray,
@@ -189,5 +292,56 @@ def build_v2_recipe(
         - Tối đa hoá `night_rain` F1 trên tập kiểm tra ẩn,
         - Bảo vệ `day_clear` F1 không tụt quá ngưỡng,
         - Giữ sai số hiệu chuẩn `ECE` thấp (không đoán quá tự tin sai lệch).
+
+    Chiến lược
+        Lọc nhãn và khử trùng lặp dữ liệu sinh, rồi làm sạch và thích nghi dữ liệu mô phỏng.
+        Dùng hai fold phân tầng theo lát cắt và lớp để hiệu chuẩn Platt và chọn tỷ lệ trộn
+        cùng ngưỡng theo F1 đêm mưa, F1 ban ngày và ECE. Huấn luyện lại với toàn bộ dữ liệu
+        thật đã gán nhãn rồi gộp hệ số Platt vào đầu phân loại.
     """
-    raise NotImplementedError("TODO CP5: build_v2_recipe")
+    X_tr, X_va = np.asarray(real_train_X, dtype=float), np.asarray(real_val_X, dtype=float)
+    y_tr, y_va = np.asarray(real_train_y, dtype=int), np.asarray(real_val_y, dtype=int)
+    _sl_tr, sl_va = np.asarray(real_train_slices, dtype=int), np.asarray(real_val_slices, dtype=int)
+    real_unlabeled_nr = np.asarray(real_unlabeled_nr, dtype=float)
+    sim_embs, sim_labels = np.asarray(sim_embs, dtype=float), np.asarray(sim_labels, dtype=int)
+    gen_pack = {key: np.asarray(values) for key, values in gen_pack.items()}
+
+    gen_X, gen_y = _curate_gen(gen_pack, X_va)
+    sim_X, sim_y = _adapt_sim(sim_embs, sim_labels, real_unlabeled_nr)
+    synth_X, synth_y = np.vstack([gen_X, sim_X]), np.concatenate([gen_y, sim_y])
+    fold = _stratified_folds(y_va, sl_va, _N_FOLDS)
+    day, night = sl_va == 0, sl_va == 3
+    if len(y_va) < 20 or not np.any(night & (y_va == 1)) or not day.any():
+        head = train_detector_head(*make_same_budget_mix(X_tr, y_tr, synth_X, synth_y, 0.2))
+        return {"w": head.w, "b": head.b, "threshold": 0.5}
+
+    # Compare day-clear F1 with the head trained on real training data alone.
+    base = train_detector_head(X_tr, y_tr)
+    base_dc = _f1(y_va[day], base.predict_proba(X_va[day]) >= 0.5)
+    best_key = (-np.inf, 0.0)
+    for alpha in _ALPHA_GRID:
+        # Predict each validation row with a head that did not train on it.
+        z = np.empty(len(y_va), dtype=float)
+        for k in range(_N_FOLDS):
+            held_out = fold == k
+            real_X = np.vstack([X_tr, X_va[~held_out]])
+            real_y = np.concatenate([y_tr, y_va[~held_out]])
+            head = train_detector_head(*make_same_budget_mix(real_X, real_y, synth_X, synth_y, alpha))
+            z[held_out] = X_va[held_out] @ head.w + head.b
+        A, C = _fit_platt(z, y_va)
+        th, score = _select_threshold(y_va, _sigmoid(A * z + C), day, night, base_dc)
+        key = (round(score, 6), -alpha)
+        if key > best_key:
+            best_key = key
+            best_alpha, best_th, best_A, best_C = alpha, th, A, C
+
+    # Refit on all labeled real rows and fold calibration into the head.
+    real_X, real_y = np.vstack([X_tr, X_va]), np.concatenate([y_tr, y_va])
+    head = train_detector_head(*make_same_budget_mix(real_X, real_y, synth_X, synth_y, best_alpha))
+    return {
+        "w": best_A * head.w,
+        "b": float(best_A * head.b + best_C),
+        "threshold": float(best_th),
+        "alpha": float(best_alpha),
+        "platt": (float(best_A), float(best_C)),
+    }
