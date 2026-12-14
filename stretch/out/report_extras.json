@@ -1,0 +1,202 @@
+{
+  "leakage_mechanism": {
+    "honest": {
+      "night_rain_train_scenes": 2,
+      "night_rain_train_frames": 12,
+      "same_scene_nearest_train_fraction": 0.0,
+      "mean_max_cosine": 0.577504
+    },
+    "leaky": {
+      "night_rain_train_scenes": 22,
+      "night_rain_train_frames": 88,
+      "same_scene_nearest_train_fraction": 0.931818,
+      "mean_max_cosine": 0.758553
+    },
+    "mean_cosine_same_scene": 0.724282,
+    "mean_cosine_different_scenes": -2.2e-05
+  },
+  "ess": {
+    "n_nr_train_frames": 12,
+    "nominal": 852.0,
+    "ess": 215.274021,
+    "ess_over_nominal": 0.252669,
+    "ess_nr_alone": 12.0
+  },
+  "sim_gap": {
+    "mixed_head_weight_norms": {
+      "real_only": {
+        "day": 3.48004,
+        "occ": 2.009783,
+        "rain": 0.601903,
+        "context": 0.348312,
+        "bias": 0.243107
+      },
+      "raw": {
+        "day": 0.419012,
+        "occ": 1.887289,
+        "rain": 0.381511,
+        "context": 0.45105,
+        "bias": -0.448414
+      },
+      "targeted": {
+        "day": 2.800752,
+        "occ": 1.649221,
+        "rain": 2.319107,
+        "context": 0.33141,
+        "bias": 0.173154
+      },
+      "wide": {
+        "day": 1.552459,
+        "occ": 0.899468,
+        "rain": 0.585592,
+        "context": 0.198573,
+        "bias": 0.027999
+      }
+    },
+    "channel_groups": {
+      "day": {
+        "mean_abs_mean_gap": 1.305479,
+        "median_std_ratio": 0.353587
+      },
+      "occ": {
+        "mean_abs_mean_gap": 0.035994,
+        "median_std_ratio": 0.989199
+      },
+      "rain": {
+        "mean_abs_mean_gap": 2.662173,
+        "median_std_ratio": 3.537909
+      },
+      "context": {
+        "mean_abs_mean_gap": 0.078831,
+        "median_std_ratio": 0.966541
+      }
+    },
+    "zero_fraction": {
+      "raw": 0.0,
+      "targeted": 0.19894,
+      "wide": 0.77887,
+      "real_unlabeled_night_rain": 0.206027
+    },
+    "wide_negative_scale_fraction": 0.349125,
+    "sim_only_transfer": {
+      "raw": {
+        "night_rain": {
+          "recall": 0.0,
+          "f1": 0.0
+        },
+        "day_clear": {
+          "recall": 0.0,
+          "f1": 0.0
+        }
+      },
+      "targeted": {
+        "night_rain": {
+          "recall": 1.0,
+          "f1": 1.0
+        },
+        "day_clear": {
+          "recall": 0.405556,
+          "f1": 0.406685
+        }
+      },
+      "wide": {
+        "night_rain": {
+          "recall": 0.983333,
+          "f1": 0.983333
+        },
+        "day_clear": {
+          "recall": 0.344444,
+          "f1": 0.360465
+        }
+      }
+    }
+  },
+  "bug_consequences": {
+    "B1": {
+      "honest_recall": 0.566667,
+      "leaky_recall": 0.909091,
+      "fixed": 0.342424,
+      "buggy": -0.342424
+    },
+    "B2": {
+      "fixed": {
+        "filter_report": {
+          "total": 640,
+          "kept": 444,
+          "retention_rate": 0.69375,
+          "dropped_missing": 65,
+          "dropped_low_iou": 65,
+          "dropped_ghost": 66
+        },
+        "human_audit_quality": {
+          "kept_in_audit": 44,
+          "clean_precision_kept": 1.0,
+          "dirty_rejection_recall": 1.0,
+          "residual_noise_rate": 0.0
+        }
+      },
+      "buggy": {
+        "filter_report": {
+          "total": 640,
+          "kept": 445,
+          "retention_rate": 0.695312,
+          "dropped_missing": 65,
+          "dropped_low_iou": 64,
+          "dropped_ghost": 66
+        },
+        "human_audit_quality": {
+          "kept_in_audit": 44,
+          "clean_precision_kept": 1.0,
+          "dirty_rejection_recall": 1.0,
+          "residual_noise_rate": 0.0
+        }
+      },
+      "disjoint_buggy_iou_positive": 23,
+      "disjoint_buggy_iou_ge_0_60": 1
+    },
+    "B3": {
+      "fixed": {
+        "night_rain_recall": 0.933333,
+        "day_clear_recall": 0.977778
+      },
+      "buggy": {
+        "night_rain_recall": 0.416667,
+        "day_clear_recall": 0.783333
+      }
+    },
+    "B4": {
+      "selected_alpha": 0.45,
+      "fixed": 0.042165,
+      "buggy": 0.073571,
+      "bin_counts": [
+        185,
+        54,
+        29,
+        14,
+        12,
+        13,
+        11,
+        14,
+        42,
+        238
+      ]
+    }
+  },
+  "synth_trap": {
+    "alpha": 0.65,
+    "corrupted_synth_test_recall": 0.966216,
+    "day_clear_f1": 0.919786,
+    "night_rain_recall": 1.0,
+    "min_allowed_day_clear_f1": 0.930027,
+    "rejected": true
+  },
+  "recipe_on_my_data": {
+    "alpha": 0.1,
+    "threshold": 0.47,
+    "platt": [
+      1.545906,
+      -0.276126
+    ],
+    "runtime_seconds": 0.128925
+  }
+}
